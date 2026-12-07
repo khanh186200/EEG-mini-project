@@ -30,6 +30,7 @@ results/*
 !results/*/
 results/checkpoints/*
 !results/checkpoints/.gitkeep
+results/benchmark_runs/
 
 # Allow lightweight handover & paper figures (< 2 MB each), block heavy caches
 !results/handover_standard/

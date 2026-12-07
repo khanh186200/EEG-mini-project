@@ -138,15 +138,44 @@ python scripts/training/dl2/run_step5_full_train.py
 python scripts/evaluation/validate_handover.py
 python scripts/evaluation/run_rq2_statistics.py
 
-# Đo độ trễ suy luận (single-trial latency)
-python scripts/evaluation/benchmark_latency.py
-python scripts/evaluation/benchmark_latency_ml2.py
+# Đánh giá chất lượng phân loại của cả 5 mô hình trên các tập test cố định
+.\.venv\Scripts\python.exe scripts/evaluation/benchmark_classification_all.py
+
+# Đo độ trễ suy luận cho ML1, ML2, ML3, DL1 và DL2
+.\.venv\Scripts\python.exe scripts/evaluation/benchmark_latency_all.py
 
 # Xuất biểu đồ bài báo
 python scripts/visualization/generate_figures.py
 python scripts/visualization/plot_ml2_figures.py
 python scripts/visualization/generate_figures_rq3_defense.py
 ```
+
+Benchmark RQ1 đọc dự đoán ngoài mẫu từ `results/handover_standard/` và đối chiếu
+từng epoch với split cố định. `summary.csv` và `by_subject.csv` báo cáo ROC-AUC,
+PR-AUC (average precision), Balanced Accuracy, F1-Target, sensitivity và
+specificity cho Within và LOSO, với trọng số bằng nhau cho mỗi người.
+`cs5_ablation.csv` tổng hợp riêng kết quả `clean` và `no_ica` qua 5 fold.
+Các tệp nằm trong `results/benchmark_runs/classification-*/`.
+
+Benchmark lưu JSON từng nhánh và bảng tổng hợp `summary.csv`, `summary.json` vào
+`results/benchmark_runs/latency-*/`. Cả năm nhánh mặc định dùng EEG tổng hợp,
+batch size 1 và đầu vào 127 kênh × 251 mẫu. ML1 và ML2 fit trên 128 epoch tổng
+hợp rồi đo trên cùng một epoch riêng. CSV có số đo end-to-end và classifier-only
+cho ML2. ML3 chạy XGBoost proxy. DL1 và DL2 đo forward pass và có thêm kết quả
+CUDA khi PyTorch nhận GPU. Thêm `--recorded-ml` để đo ML1 và ML2 trên EEG thật.
+
+ML1 và ML2 dùng chung bộ epoch sạch trong `data/processed/` do
+`scripts/data/run_preprocessing.py` tạo. Có thể đo riêng từng nhánh từ thư mục gốc
+của repo.
+
+```powershell
+python scripts/evaluation/benchmark_latency_ml1.py
+python scripts/evaluation/benchmark_latency_ml2.py
+```
+
+ML1 fit xDAWN + Shrinkage LDA và Logistic Regression trên phần train của fold 0
+Cross-subject 5-fold rồi đo từng epoch test trên CPU. Kết quả mặc định lưu vào
+`results/metrics/ml1/inference_latency_ml1.json`.
 
 ---
 

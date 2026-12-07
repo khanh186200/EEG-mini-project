@@ -140,7 +140,10 @@ def run_latency_benchmark(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    print("\n=== Inference Latency Benchmark (batch_size=1, shape=(1, 127, 251), warmup=50, runs=500) ===")
+    print(
+        "\n=== Inference Latency Benchmark (batch_size=1, shape=(1, 127, 251), "
+        f"warmup={n_warmup}, runs={n_runs}) ==="
+    )
     header = (
         f"{'Model':<24} | {'Device':<6} | {'Params':>7} | "
         f"{'Mean ± Std (ms/ep)':>20} | {'Median (ms)':>11} | {'p95 (ms)':>9} | {'Throughput (ep/s)':>17}"

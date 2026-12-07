@@ -155,11 +155,30 @@ def run_latency_benchmark(
     n_warmup: int = 50,
     n_runs: int = 500,
     seed: int = 42,
+    include_dl2_reference: bool = True,
+    synthetic: bool = False,
 ) -> Dict[str, Any]:
     """Đo độ trễ suy luận single-trial (batch_size=1) và tổng hợp Train Time cho ML2."""
-    X_clean = np.load(data_dir / "X_clean.npy", mmap_mode="r")
-    y = np.load(data_dir / "y.npy")
-    channel_names, times = load_data_geometry(data_dir)
+    fold_specs: List[Tuple[str, Dict[str, Any]]] = []
+    if synthetic:
+        from scripts.evaluation.synthetic_eeg import N_TRAIN, N_VALIDATION, TIMES_S, make_synthetic_eeg
+        from src.preprocessing.pipeline import CANONICAL_127_CHANNELS
+
+        epochs, y = make_synthetic_eeg(seed)
+        channel_names, times = CANONICAL_127_CHANNELS, TIMES_S
+        fold_specs.append(("synthetic", {
+            "train_idx": np.arange(N_TRAIN),
+            "val_idx": np.arange(N_TRAIN, N_TRAIN + N_VALIDATION),
+        }))
+        sample_raw = epochs[-1:]
+    else:
+        epochs = np.load(data_dir / "X_clean.npy", mmap_mode="r")
+        y = np.load(data_dir / "y.npy")
+        channel_names, times = load_data_geometry(data_dir)
+        for proto_alias in ("within", "loso"):
+            _, tasks, _ = load_protocol_folds(splits_dir, proto_alias)
+            fold_specs.append((proto_alias, tasks[0]))
+        sample_raw = np.array(epochs[0:1], dtype=np.float32, copy=True)
 
     extractor = ERPFeatureExtractor(
         channel_names=channel_names,
@@ -168,20 +187,12 @@ def run_latency_benchmark(
         feature_set=feature_set,
     )
 
-    # Nạp đúng 1 mẫu thật vào RAM để đo thuần CPU (không dính I/O mmap)
-    sample_raw = np.array(X_clean[0:1], dtype=np.float32, copy=True)
     fe_stats = _benchmark_callable(
         lambda: extractor.transform(sample_raw),
         n_warmup=n_warmup,
         n_runs=n_runs,
     )
     sample_feat = extractor.transform(sample_raw)
-
-    # Chỉ trích xuất tập con các chỉ số cần dùng cho fold 0 của within và loso
-    fold_specs: List[Tuple[str, Dict[str, Any]]] = []
-    for proto_alias in ("within", "loso"):
-        _, tasks, _ = load_protocol_folds(splits_dir, proto_alias)
-        fold_specs.append((proto_alias, tasks[0]))
 
     needed_idx = np.unique(
         np.concatenate(
@@ -192,7 +203,10 @@ def run_latency_benchmark(
         )
     )
     idx_map = {int(orig_i): pos for pos, orig_i in enumerate(needed_idx.tolist())}
-    X_needed_feat = extractor.transform_chunked(X_clean[needed_idx], chunk_size=2048)
+    X_needed_feat = np.empty((len(needed_idx), extractor.n_features), dtype=np.float64)
+    for start in range(0, len(needed_idx), 256):
+        batch = needed_idx[start:start + 256]
+        X_needed_feat[start:start + len(batch)] = extractor.transform(epochs[batch])
 
     benchmarks: List[Dict[str, Any]] = []
     for proto_alias, fold0 in fold_specs:
@@ -258,8 +272,8 @@ def run_latency_benchmark(
                     "model_name": display_name,
                     "model_kind": kind,
                     "protocol_fit": proto_alias,
-                    "fold_fit": int(fold0["fold"]),
-                    "subject_test_fold0": str(fold0.get("test_subjects", ["sub-01"])[0]),
+                    "fold_fit": None if synthetic else int(fold0["fold"]),
+                    "subject_test_fold0": None if synthetic else str(fold0.get("test_subjects", ["sub-01"])[0]),
                     "n_train_samples": int(len(y_tr)),
                     "n_support_vectors": n_sv,
                     "device": "cpu",
@@ -275,11 +289,11 @@ def run_latency_benchmark(
                 }
             )
 
-    train_time_summary = _load_train_time_summary(metrics_dir)
+    train_time_summary = [] if synthetic else _load_train_time_summary(metrics_dir)
 
     dl2_ref: Optional[Dict[str, Any]] = None
     dl2_latency_path = Path("results/metrics/dl2/inference_latency.json")
-    if dl2_latency_path.exists():
+    if not synthetic and include_dl2_reference and dl2_latency_path.exists():
         dl2_raw = json.loads(dl2_latency_path.read_text(encoding="utf-8"))
         for entry in dl2_raw.get("benchmarks", []):
             if entry.get("device") == "cpu":
@@ -296,6 +310,7 @@ def run_latency_benchmark(
 
     payload: Dict[str, Any] = {
         "protocol": "single_trial_inference_latency_end_to_end",
+        "input_kind": "synthetic EEG" if synthetic else "recorded EEG",
         "batch_size": 1,
         "input_shape": [1, len(channel_names), int(times.size)],
         "feature_set": feature_set,
@@ -367,28 +382,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("results/metrics/ml2/inference_latency_ml2.json"),
     )
+    parser.add_argument("--synthetic", action="store_true", help="Use generated EEG and proxy fits")
     parser.add_argument("--feature-set", type=str, default="erp_full_binned")
     parser.add_argument("--channel-preset", type=str, default="core_14")
     parser.add_argument("--warmup", type=int, default=50)
     parser.add_argument("--runs", type=int, default=500)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--no-dl2-reference", action="store_true",
+                        help="Skip loading the previously saved DL2 latency result.")
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
+    suffix = "_synthetic" if args.synthetic else ""
+    output = args.output or Path(f"results/metrics/ml2/inference_latency_ml2{suffix}.json")
     run_latency_benchmark(
         data_dir=args.data_dir,
         splits_dir=args.splits_dir,
         metrics_dir=args.metrics_dir,
-        output_path=args.output,
+        output_path=output,
         feature_set=args.feature_set,
         channel_preset=args.channel_preset,
         n_warmup=args.warmup,
         n_runs=args.runs,
         seed=args.seed,
+        include_dl2_reference=not args.no_dl2_reference,
+        synthetic=args.synthetic,
     )
     return 0
 
